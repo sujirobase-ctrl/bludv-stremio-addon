@@ -1,11 +1,19 @@
 # BLUDV para Stremio
 
-Manifesto de instalação: https://bludv-stremio-addon-gold.vercel.app/manifest.json
+Manifesto local: http://localhost:7000/manifest.json
+
+**Estado da hospedagem:** os catálogos funcionam na Vercel, mas a origem retorna
+HTTP 403 com a página Cloudflare "Just a moment..." ao consultar as páginas de
+download a partir da hospedagem. Os streams foram validados no ambiente local;
+o endereço Vercel ainda não oferece reprodução funcional. Mudar os cabeçalhos,
+o runtime e o perfil TLS não resolveu esse bloqueio nos testes de produção.
 
 ## Executar
 
-Requer Node.js 20.19 ou superior. Execute `npm ci` e `npm start`.
+Na Vercel usa Node.js 24. Localmente também foi testado com Node.js 26.
+Execute `npm ci` e `npm start`, ou abra `Iniciar-BLUDV.cmd` no Windows.
 O manifesto local fica em `http://localhost:7000/manifest.json`.
+O processo precisa permanecer em execução enquanto o addon é usado.
 
 `BLUDV_BASE_URL` configura a origem, atualmente `https://bludv2.com`.
 Na Vercel, atualize essa variável em Production antes de publicar uma mudança de domínio.

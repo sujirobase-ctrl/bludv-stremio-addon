@@ -1,0 +1,20 @@
+FROM node:24-bookworm-slim AS node-runtime
+
+FROM ghcr.io/flaresolverr/flaresolverr:v3.5.2
+USER root
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+WORKDIR /addon
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY index.js server.js ./
+COPY api ./api
+COPY lib ./lib
+RUN chown -R flaresolverr:flaresolverr /addon
+USER flaresolverr
+ENV FLARESOLVERR_URL=http://127.0.0.1:8191/v1
+ENV BLUDV_BASE_URL=https://bludv2.com
+ENV NODE_ENV=production
+EXPOSE 80
+CMD ["/usr/local/bin/node", "/addon/server.js"]

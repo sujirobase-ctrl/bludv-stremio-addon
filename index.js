@@ -26,7 +26,7 @@ const titleCache = new Map();
 
 const manifest = {
     id: "community.bludv",
-    version: "1.1.0",
+    version: "1.2.0",
     catalogs: [
         {
             type: "movie",
@@ -305,11 +305,23 @@ async function fetchWithTimeout(url, timeout = FETCH_TIMEOUT) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
-        const response = await fetch(url, {
+        let response = await fetch(url, {
             headers: FETCH_HEADERS,
             signal: controller.signal,
         });
         clearTimeout(timer);
+        if (response.status === 403 && process.env.FLARESOLVERR_URL && new URL(url).origin === new URL(BASE_URL).origin) {
+            const { CookieJar } = require('tough-cookie');
+            const solver = require('./lib/flaresolverr');
+            const jar = new CookieJar();
+            try {
+                const result = await solver.fetchSource(url, jar);
+                let body = result.body;
+                if (/^\s*</.test(body)) body = cheerio.load(body)('pre').first().text();
+                JSON.parse(body); // Fail explicitly if the source returned a challenge instead of JSON.
+                response = new fetch.Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+            } finally { await solver.closeSession(jar); }
+        }
         return response;
     } catch (err) {
         clearTimeout(timer);
@@ -557,7 +569,7 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
 });
 
 // A series request is tt123:season:episode; never mix different episode rows.
-builder.defineStreamHandler(async ({ type, id }) => {
+async function findStreams({ type, id }) {
     const parts = id.split(":");
     const custom = parts[0] === 'bludv';
     const imdbId = parts[0];
@@ -630,6 +642,25 @@ builder.defineStreamHandler(async ({ type, id }) => {
         }
     }
     return { streams };
+
+}
+
+const streamCache = new Map();
+builder.defineStreamHandler(async args => {
+    const key = `${args.type}:${args.id}`;
+    const cached = streamCache.get(key);
+    if (cached && cached.expires > Date.now()) return cached.promise;
+    const promise = findStreams(args);
+    streamCache.set(key, { promise, expires: Date.now() + 10 * 60 * 1000 });
+    if (streamCache.size > 300) streamCache.delete(streamCache.keys().next().value);
+    try {
+        const result = await promise;
+        if (!result.streams.length) streamCache.delete(key);
+        return result;
+    } catch (error) {
+        streamCache.delete(key);
+        throw error;
+    }
 });
 
 // Export for Vercel serverless

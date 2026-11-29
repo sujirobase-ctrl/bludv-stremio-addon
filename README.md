@@ -1,45 +1,62 @@
 # BLUDV para Stremio
 
-Manifesto local: http://localhost:7000/manifest.json
+Manifesto de instalação online:
+https://bludv-stremio-addon-gold.vercel.app/manifest.json
 
-**Estado da hospedagem:** os catálogos funcionam na Vercel, mas a origem retorna
-HTTP 403 com a página Cloudflare "Just a moment..." ao consultar as páginas de
-download a partir da hospedagem. Os streams foram validados no ambiente local;
-o endereço Vercel ainda não oferece reprodução funcional. Mudar os cabeçalhos,
-o runtime e o perfil TLS não resolveu esse bloqueio nos testes de produção.
+## Hospedagem na Vercel
 
-## Executar
+O projeto usa o Container Runtime da Vercel. `Dockerfile.vercel` reúne o addon
+Node.js 24 e a imagem oficial FlareSolverr 3.5.2. O addon recebe as requisições
+públicas; a API do solver escuta apenas em `127.0.0.1:8191`, dentro do container.
+Não exige um computador doméstico ligado nem uma VPS externa.
 
-Na Vercel usa Node.js 24. Localmente também foi testado com Node.js 26.
-Execute `npm ci` e `npm start`, ou abra `Iniciar-BLUDV.cmd` no Windows.
-O manifesto local fica em `http://localhost:7000/manifest.json`.
-O processo precisa permanecer em execução enquanto o addon é usado.
+O domínio da origem é configurado por `BLUDV_BASE_URL`, atualmente
+`https://bludv2.com`. O endereço privado do solver é definido no Dockerfile por
+`FLARESOLVERR_URL`. Não publique ou encaminhe a API do solver para a internet.
 
-`BLUDV_BASE_URL` configura a origem, atualmente `https://bludv2.com`.
-Na Vercel, atualize essa variável em Production antes de publicar uma mudança de domínio.
+Para publicar no projeto existente:
 
-## Compatibilidade com o site atual
+```sh
+vercel deploy --prod --project bludv-stremio-addon --scope dolp1
+```
 
-A API WordPress fornece o catálogo e os metadados. Os links de download são
-extraídos do HTML público da postagem, pois não aparecem mais em `content.rendered`.
-O resolver acompanha os redirecionamentos de `/gate/go/`, mantém cookies isolados
-por consulta e lê o magnet na resposta final, sem executar JavaScript externo.
+O container inicia o FlareSolverr junto com o servidor HTTP, aguarda sua
+inicialização quando necessário e encerra os processos ao receber SIGTERM.
+A Vercel pode desligar instâncias ociosas; o próximo acesso as inicia novamente.
 
-O callback da origem rejeita consultas rápidas demais. O resolver aguarda até
-12 segundos desde o início da resolução; uma consulta sem cache levou cerca de
-15 segundos nos testes locais. Magnets resolvidos ficam em cache por 30 minutos
-na instância da função. Falhas não ficam em cache. Mudanças no fluxo ou nos
-domínios intermediários podem exigir atualização do resolver.
+## Consulta ao BLUDV
 
-Nas séries, o addon seleciona a temporada da postagem e a linha do episódio
-solicitado pelo Stremio. Pacotes sem identificação individual de episódio não
-são retornados, pois exigiriam identificar o arquivo correto dentro do torrent.
+A API WordPress fornece o catálogo e os metadados. Os botões de download são
+extraídos do HTML público, pois não aparecem mais em `content.rendered`.
+O FlareSolverr trata as páginas protegidas e o callback usando uma sessão de
+navegador por resolução. Os cookies e o User-Agent são preservados durante o
+fluxo, e a sessão é destruída ao concluir ou falhar. No máximo duas sessões
+ficam ativas simultaneamente por instância.
+
+O callback da origem exige uma espera; o resolver aguarda pelo menos 12 segundos
+antes dessa etapa. Nos testes públicos, consultas sem cache levaram cerca de
+23–28 segundos. Respostas de stream válidas ficam em cache por 10 minutos e
+magnets resolvidos por 30 minutos, na memória de cada instância. Falhas e
+respostas vazias não são armazenadas nesse cache.
+
+Séries respeitam a temporada e a linha do episódio solicitado. Pacotes sem
+identificação individual de episódio não são retornados, pois exigiriam
+identificar o arquivo correto dentro do torrent.
+
+## Execução local
+
+Com Node.js 24, execute `npm ci` e `npm start`. Também foi testado com Node.js 26.
+No Windows, é possível abrir `Iniciar-BLUDV.cmd`. O manifesto local é
+`http://localhost:7000/manifest.json`. A execução local pode consultar diretamente
+a origem sem configurar FlareSolverr quando a rede não recebe o desafio.
 
 ## Verificação
 
-`npm test` verifica o parser, o filtro de episódios, a restrição de destinos,
-os cookies por domínio, os redirecionamentos e o comportamento do cache com
-um fluxo HTTP simulado a partir do observado no site. Não depende da rede.
+`npm test` verifica o parser, os filtros, os destinos permitidos, os cookies,
+os redirecionamentos, o cache e o ciclo de vida das sessões FlareSolverr, com
+respostas simuladas a partir do protocolo observado. Não depende da rede.
 
-Os testes de integração reais verificam catálogos e respostas `stream` com
-hashes e trackers. Isso não comprova disponibilidade de peers nem reprodução.
+Os testes públicos verificam respostas de catálogos e streams, hashes, trackers
+e a separação entre episódios. Isso não comprova disponibilidade de peers nem
+reprodução de todos os títulos. Mudanças na origem ou em sua proteção podem
+exigir novas adaptações.

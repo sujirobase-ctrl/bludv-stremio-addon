@@ -1,7 +1,10 @@
 const { addonBuilder, serveHTTP, getRouter } = require("stremio-addon-sdk");
 const fetch = require("node-fetch");
+const cheerio = require("cheerio");
+const { getDownloads, resolveDownload } = require("./lib/downloads");
+const { postMatchesSeason, matchesEpisode } = require("./lib/series");
 
-const BASE_URL = process.env.BLUDV_BASE_URL || "https://bludv2.xyz";
+const BASE_URL = (process.env.BLUDV_BASE_URL || "https://bludv2.com").replace(/\/+$/, "");
 const API_URL = `${BASE_URL}/wp-json/wp/v2/posts`;
 const WP_SEARCH_URL = `${BASE_URL}/wp-json/wp/v2/search`;
 const CINEMETA_URL = "https://v3-cinemeta.strem.io";
@@ -23,7 +26,7 @@ const titleCache = new Map();
 
 const manifest = {
     id: "community.bludv",
-    version: "1.0.0",
+    version: "1.1.0",
     catalogs: [
         {
             type: "movie",
@@ -48,7 +51,7 @@ const manifest = {
     types: ["movie", "series"],
     name: "BLUDV",
     description: "Addon para Stremio com conteúdo do BLUDV - Filmes e Séries Torrent Dublados",
-    logo: "https://bludv2.xyz/wp-content/uploads/2021/07/logo.png",
+    logo: `${BASE_URL}/wp-content/uploads/2021/07/logo.png`,
 };
 
 const builder = new addonBuilder(manifest);
@@ -69,6 +72,8 @@ function decodeHtml(value) {
 function parsePostContent(post) {
     const content = post.content.rendered;
     const title = decodeHtml(post.title.rendered);
+    const $ = cheerio.load(content);
+    const field = (name) => $(`.bp-${name} .bp-v`).first().text().trim();
 
     // Extract IMDb ID
     const imdbMatch = content.match(/imdb\.com\/(?:pt\/)?title\/(tt\d+)/);
@@ -86,11 +91,12 @@ function parsePostContent(post) {
 
     // Extract original title
     const origTitleMatch = content.match(/T[ií]tulo Original:<\/em><\/strong>\s*([^<]+)/);
-    const originalTitle = origTitleMatch ? origTitleMatch[1].trim() : null;
+    const originalTitle = field('original') || (origTitleMatch ? origTitleMatch[1].trim() : null);
 
     // Extract genre
     const genreMatch = content.match(/G[êe]nero:<\/em><\/strong>\s*([^<]+)/);
-    const genres = genreMatch ? genreMatch[1].trim().split(/\s*\|\s*/) : [];
+    const genres = $('.bp-g').map((_, el) => $(el).text().trim()).get();
+    if (!genres.length && genreMatch) genres.push(...genreMatch[1].trim().split(/\s*\|\s*/));
 
     // Extract magnet links with their descriptions from surrounding context
     const magnetLinks = [];
@@ -129,15 +135,15 @@ function parsePostContent(post) {
 
     // Extract quality info from content
     const qualityMatch = content.match(/Qualidade:<\/em><\/strong>\s*([^<]+)/);
-    const quality = qualityMatch ? qualityMatch[1].trim() : "";
+    const quality = field('qualidade') || (qualityMatch ? qualityMatch[1].trim() : "");
 
     // Extract audio info
     const audioMatch = content.match(/[ÁA]udio:<\/em><\/strong>\s*([^<]+)/);
-    const audio = audioMatch ? audioMatch[1].trim() : "";
+    const audio = field('idioma') || (audioMatch ? audioMatch[1].trim() : "");
 
     // Extract size
     const sizeMatch = content.match(/Tamanho:<\/em><\/strong>\s*([^<]+)/);
-    const size = sizeMatch ? sizeMatch[1].trim() : "";
+    const size = field('tamanho') || (sizeMatch ? sizeMatch[1].trim() : "");
 
     // Clean title for display
     const cleanTitle = title
@@ -487,11 +493,8 @@ async function findPostsByTitle(type, meta) {
 async function findPostByImdbId(imdbId) {
     // Check cache first
     if (imdbCache.has(imdbId)) {
-        const cachedPostId = imdbCache.get(imdbId);
-        const cachedPost = await fetchPostById(cachedPostId);
-        if (cachedPost) {
-            return [cachedPost];
-        }
+        const cachedPosts = await Promise.all([...imdbCache.get(imdbId)].map(fetchPostById));
+        if (cachedPosts.some(Boolean)) return cachedPosts.filter(Boolean);
     }
 
     // Search WordPress by the IMDb title number
@@ -501,7 +504,7 @@ async function findPostByImdbId(imdbId) {
 
     try {
         // Try searching with full IMDb ID first
-        const url1 = `${API_URL}?per_page=5&search=${imdbId}`;
+        const url1 = `${API_URL}?per_page=100&search=${imdbId}`;
         const response1 = await fetchWithTimeout(url1);
         if (response1.ok) {
             const posts = await response1.json();
@@ -535,7 +538,9 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
         const parsed = parsePostContent(post);
         // Cache the IMDb ID -> post ID mapping
         if (parsed.imdbId) {
-            imdbCache.set(parsed.imdbId, parsed.postId);
+            if (!imdbCache.has(parsed.imdbId)) imdbCache.set(parsed.imdbId, new Set());
+            imdbCache.get(parsed.imdbId).add(parsed.postId);
+            postCache.set(parsed.postId, post);
         }
         return {
             id: parsed.id,
@@ -551,67 +556,79 @@ builder.defineCatalogHandler(async ({ type, id, extra }) => {
     return { metas };
 });
 
-// Stream handler
+// A series request is tt123:season:episode; never mix different episode rows.
 builder.defineStreamHandler(async ({ type, id }) => {
+    const parts = id.split(":");
+    const custom = parts[0] === 'bludv';
+    const imdbId = parts[0];
+    const season = type === 'series' ? Number(parts[custom ? 2 : 1]) || null : null;
+    const episode = type === 'series' ? Number(parts[custom ? 3 : 2]) || null : null;
+    if (type === 'series' && (!season || !episode)) return { streams: [] };
     let posts = [];
-    const imdbId = id.split(":")[0];
-
-    if (imdbId.startsWith("tt")) {
+    if (/^tt\d+$/.test(imdbId)) {
         posts = await findPostByImdbId(imdbId);
-        if (posts.length === 0) {
+        // A cached catalog may contain only one season. Search again for the requested one.
+        if (season && !posts.some(post => postMatchesSeason(post, season))) {
+            posts = await fetchPosts({ search: imdbId, perPage: 100 });
+            posts = posts.filter(post => parsePostContent(post).imdbId === imdbId);
+        }
+        if (!posts.length) {
             const meta = await fetchCinemetaMeta(type, imdbId);
-            if (meta) {
-                const enrichedMeta = await enrichMetaWithAlternativeTitles(meta, imdbId);
-                posts = await findPostsByTitle(type, enrichedMeta);
+            if (meta) posts = await findPostsByTitle(type, await enrichMetaWithAlternativeTitles(meta, imdbId));
+        }
+        // Title fallback must not substitute a different known IMDb title.
+        posts = posts.filter(post => {
+            const parsed = parsePostContent(post);
+            return (!parsed.imdbId || parsed.imdbId === imdbId) && postMatchesSeason(post, season);
+        });
+    } else if (custom && /^\d+$/.test(parts[1])) {
+        const post = await fetchPostById(parts[1]);
+        if (post && postMatchesSeason(post, season)) posts = [post];
+    }
+
+    const candidates = [];
+    for (const post of posts.slice(0, 5)) {
+        try {
+            const parsed = parsePostContent(post);
+            const links = parsed.magnetLinks.length ? parsed.magnetLinks : await getDownloads(post, BASE_URL);
+            for (const link of links) {
+                if (!matchesEpisode(link, episode)) continue;
+                candidates.push(link);
             }
-        }
-    } else if (id.startsWith("bludv:")) {
-        const postId = id.replace("bludv:", "");
-        const post = await fetchPostById(postId);
-        if (post) {
-            posts = [post];
+        } catch (error) {
+            console.error(`BLUDV download page failed for post ${post.id}: ${error.message}`);
         }
     }
-
-    if (posts.length === 0) {
-        return { streams: [] };
-    }
-
     const streams = [];
-    for (const post of posts) {
-        const parsed = parsePostContent(post);
-        for (const magnet of parsed.magnetLinks) {
-            const infoHash = extractInfoHash(magnet.url);
-
-            let streamTitle = `🇧🇷 BLUDV`;
-            if (magnet.servidor) {
-                streamTitle += `\n${magnet.servidor}`;
-            }
-            if (magnet.version) {
-                streamTitle += `\n${magnet.version}`;
-            }
-
-            if (infoHash) {
-                // Extract tracker URLs from magnet link
-                const trackers = [];
-                const trRegex = /[&?]tr=([^&]+)/g;
-                let trMatch;
-                while ((trMatch = trRegex.exec(magnet.url)) !== null) {
-                    trackers.push("tracker:" + decodeURIComponent(trMatch[1]));
-                }
-
-                const streamObj = {
-                    title: streamTitle,
-                    infoHash: infoHash,
+    const seen = new Set();
+    // Resolve at most three independent download sessions at a time.
+    for (let i = 0; i < Math.min(candidates.length, 18); i += 3) {
+        const batch = await Promise.all(candidates.slice(i, i + 3).map(async link => {
+            try {
+                const magnetUrl = await resolveDownload(link.url, BASE_URL);
+                const infoHash = extractInfoHash(magnetUrl);
+                if (!infoHash) return null;
+                const params = new URL(magnetUrl).searchParams;
+                const stream = {
+                    name: 'BLUDV',
+                    title: ['🇧🇷 BLUDV', link.servidor, link.version].filter(Boolean).join('\n'),
+                    infoHash,
                 };
-                if (trackers.length > 0) {
-                    streamObj.sources = trackers;
-                }
-                streams.push(streamObj);
+                const sources = params.getAll('tr').map(tracker => 'tracker:' + tracker);
+                if (sources.length) stream.sources = sources;
+                return stream;
+            } catch (error) {
+                console.error(`BLUDV download resolution failed: ${error.message}`);
+                return null;
+            }
+        }));
+        for (const stream of batch) {
+            if (stream && !seen.has(stream.infoHash)) {
+                seen.add(stream.infoHash);
+                streams.push(stream);
             }
         }
     }
-
     return { streams };
 });
 

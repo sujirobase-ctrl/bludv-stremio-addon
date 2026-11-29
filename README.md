@@ -34,10 +34,19 @@ fluxo, e a sessão é destruída ao concluir ou falhar. No máximo duas sessões
 ficam ativas simultaneamente por instância.
 
 O callback da origem exige uma espera; o resolver aguarda pelo menos 12 segundos
-antes dessa etapa. Nos testes públicos, consultas sem cache levaram cerca de
-23–28 segundos. Respostas de stream válidas ficam em cache por 10 minutos e
+depois da emissão do link, sem contar a inicialização ou fila do navegador.
+Consultas sem cache podem levar mais de um minuto quando há vários links e
+metadados de coleções; não há garantia de carregamento instantâneo.
+Respostas completas ficam em cache por 10 minutos e
 magnets resolvidos por 30 minutos, na memória de cada instância. Falhas e
-respostas vazias não são armazenadas nesse cache.
+respostas vazias ou com links que falharam não são armazenadas nesse cache.
+Respostas com todos os links resolvidos, mas metadados indisponíveis, usam 60 segundos.
+
+Para coleções de filmes, o addon consulta metadados públicos do torrent e confere
+o hash antes de escolher o arquivo pelo ano do filme. Legendas preservam seus
+índices na lista. Se o arquivo não puder ser identificado sem ambiguidade,
+a opção exibe um aviso. A disponibilidade de peers/seeds continua dependendo
+do torrent; resolver o magnet não garante que haja alguém enviando o vídeo.
 
 Séries respeitam a temporada e a linha do episódio solicitado. Pacotes sem
 identificação individual de episódio não são retornados, pois exigiriam

@@ -6,13 +6,19 @@ const fetchPath = require.resolve('node-fetch');
 require(fetchPath);
 const calls = [];
 let fail = false;
+let issuedAt = 0;
 const magnet = 'magnet:?xt=urn:btih:' + 'a'.repeat(40) + '&dn=Example&tr=udp%3A%2F%2Ftracker.example%3A80';
 require.cache[fetchPath].exports = async (url, options) => {
     calls.push({ url, cookie: options.headers.Cookie });
     const u = new URL(url);
     let body = '', location = null, cookies = [];
     if (fail) throw new Error('temporary source outage');
-    if (u.pathname.startsWith('/gate/go/')) { location = 'https://promobr.online/jump/example'; cookies = ['ag_n=nonce; Path=/; Secure; HttpOnly']; }
+    if (u.pathname.startsWith('/gate/go/')) {
+        // Browser startup/queue time must not count toward the gate's minimum wait.
+        await new Promise(resolve => setTimeout(resolve, 80));
+        issuedAt = Date.now();
+        location = 'https://promobr.online/jump/example'; cookies = ['ag_n=nonce; Path=/; Secure; HttpOnly'];
+    }
     else if (u.pathname === '/jump/example') body = '<a class="btn--principal" href="https://valedesconto.shop/r/example">Start</a>';
     else if (u.pathname === '/r/example') { location = '/sample-post'; cookies = ['ag_c=code; Path=/; Secure']; }
     else if (u.pathname === '/sample-post') body = '<html>Partner</html>';
@@ -22,6 +28,7 @@ require.cache[fetchPath].exports = async (url, options) => {
     else if (u.pathname === '/go/code') location = 'https://bludvfilmes2.xyz/gate/callback?token=example';
     else if (u.hostname === 'bludvfilmes2.xyz') location = 'https://bludv2.com/gate/callback?token=example';
     else if (u.pathname === '/gate/callback') {
+        assert.ok(Date.now() - issuedAt >= 11995, 'wait starts when the nonce is issued');
         assert.match(options.headers.Cookie, /ag_n=nonce/);
         assert.doesNotMatch(options.headers.Cookie, /ag_c=/);
         body = `<script>var u="${magnet}";</script>`;

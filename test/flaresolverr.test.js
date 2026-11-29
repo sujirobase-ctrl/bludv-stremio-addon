@@ -31,6 +31,7 @@ test('reuses a browser session within one resolution, transfers cookies and dest
     const requests = commands.filter(c => c.cmd === 'request.get');
     assert.equal(requests[0].session, requests[1].session);
     assert.ok(requests[0].cookies.some(c => c.name === 'input'));
+    assert.deepEqual(requests[1].cookies, [], 'single-use callback must not navigate twice');
     await solver.closeSession(jar);
     assert.equal(commands.at(-1).cmd, 'sessions.destroy');
     assert.equal(solver.userAgent(jar), undefined);

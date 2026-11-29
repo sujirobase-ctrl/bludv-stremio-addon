@@ -3,6 +3,7 @@ const fetch = require("node-fetch");
 const cheerio = require("cheerio");
 const { getDownloads, resolveDownload } = require("./lib/downloads");
 const { postMatchesSeason, matchesEpisode } = require("./lib/series");
+const { selectMovieFile, getTorrentFiles } = require('./lib/torrent-files');
 
 const BASE_URL = (process.env.BLUDV_BASE_URL || "https://bludv2.com").replace(/\/+$/, "");
 const API_URL = `${BASE_URL}/wp-json/wp/v2/posts`;
@@ -26,7 +27,7 @@ const titleCache = new Map();
 
 const manifest = {
     id: "community.bludv",
-    version: "1.2.0",
+    version: "1.2.1",
     catalogs: [
         {
             type: "movie",
@@ -599,6 +600,10 @@ async function findStreams({ type, id }) {
     }
 
     const candidates = [];
+    let incomplete = false;
+    let missingMetadata = false;
+    const collection = type === 'movie' && posts.some(post => /cole[çc][aã]o|collection|box.?set/i.test(post.title.rendered));
+    const movieMeta = collection && /^tt\d+$/.test(imdbId) ? await fetchCinemetaMeta(type, imdbId) : null;
     for (const post of posts.slice(0, 5)) {
         try {
             const parsed = parsePostContent(post);
@@ -608,14 +613,16 @@ async function findStreams({ type, id }) {
                 candidates.push(link);
             }
         } catch (error) {
+            incomplete = true;
             console.error(`BLUDV download page failed for post ${post.id}: ${error.message}`);
         }
     }
     const streams = [];
     const seen = new Set();
-    // Resolve at most three independent download sessions at a time.
-    for (let i = 0; i < Math.min(candidates.length, 18); i += 3) {
-        const batch = await Promise.all(candidates.slice(i, i + 3).map(async link => {
+    // The solver bounds browser concurrency. Do not add a batch barrier that leaves
+    // browser slots idle while a slower redirect or metadata lookup finishes.
+    {
+        const batch = await Promise.all(candidates.slice(0, 18).map(async link => {
             try {
                 const magnetUrl = await resolveDownload(link.url, BASE_URL);
                 const infoHash = extractInfoHash(magnetUrl);
@@ -627,9 +634,26 @@ async function findStreams({ type, id }) {
                     infoHash,
                 };
                 const sources = params.getAll('tr').map(tracker => 'tracker:' + tracker);
+                sources.push('dht:' + infoHash);
                 if (sources.length) stream.sources = sources;
+                if (collection && movieMeta) {
+                    try {
+                        const file = selectMovieFile(await getTorrentFiles(infoHash), String(movieMeta.year || movieMeta.releaseInfo || '').slice(0, 4));
+                        if (file) {
+                            stream.fileIdx = file.fileIdx;
+                            stream.behaviorHints = { filename: file.name, videoSize: file.length };
+                        } else {
+                            stream.title += '\n⚠ Coleção: arquivo do filme não identificado';
+                        }
+                    } catch (error) {
+                        stream.title += '\n⚠ Coleção: metadados indisponíveis';
+                        missingMetadata = true;
+                        console.error('BLUDV torrent metadata:', error.message);
+                    }
+                }
                 return stream;
             } catch (error) {
+                incomplete = true;
                 console.error(`BLUDV download resolution failed: ${error.message}`);
                 return null;
             }
@@ -641,7 +665,7 @@ async function findStreams({ type, id }) {
             }
         }
     }
-    return { streams };
+    return { streams, cacheMaxAge: incomplete ? 0 : missingMetadata ? 60 : 600 };
 
 }
 
@@ -655,7 +679,8 @@ builder.defineStreamHandler(async args => {
     if (streamCache.size > 300) streamCache.delete(streamCache.keys().next().value);
     try {
         const result = await promise;
-        if (!result.streams.length) streamCache.delete(key);
+        if (!result.streams.length || result.cacheMaxAge === 0) streamCache.delete(key);
+        else streamCache.set(key, { promise, expires: Date.now() + result.cacheMaxAge * 1000 });
         return result;
     } catch (error) {
         streamCache.delete(key);
